@@ -84,7 +84,7 @@ footer{text-align:center;color:#87938c;font-size:11px;padding:22px 12px}
     <div><div class="brand">HIFAL QR ATTENDANCE</div><div class="sub">MTs Salafiyah Hidayatul Athfal</div></div>
   </div>
   <div class="top-right">
-    <span id="sessionLabel" class="sub">Mode Presensi</span>
+    <span id="sessionLabel" class="sub">Menghubungkan server...</span>
     <button class="outline" onclick="openPortal()">Portal Guru Piket</button>
   </div>
 </header>
@@ -100,7 +100,7 @@ footer{text-align:center;color:#87938c;font-size:11px;padding:22px 12px}
     <section class="card">
       <div class="action-head">
         <div class="action-icon">▣</div>
-        <div><h2>Scan QR Code</h2><div class="muted">Arahkan kartu murid ke kamera. Scanner berjalan langsung pada halaman ini.</div></div>
+        <div><h2>Scan QR Code</h2><div class="muted">Arahkan kartu murid ke kamera. Scan dan input manual tidak memerlukan PIN. PIN hanya diperlukan untuk membuka Portal Guru Piket.</div></div>
       </div>
       <div class="scanner-shell">
         <div class="scanner-status"><span class="dot" id="cameraDot"></span><span id="cameraLabel">Kamera belum aktif</span></div>
@@ -252,15 +252,16 @@ function api(action,payload={}){
 
     const timeout=setTimeout(()=>{
       pendingRequests.delete(requestId);
-      frame.remove();form.remove();
-      reject(new Error("Server tidak merespons. Periksa deployment Apps Script dan koneksi internet."));
-    },30000);
+      frame.remove();
+      form.remove();
+      reject(new Error("Server tidak merespons dalam 45 detik. Pastikan Code.gs terbaru sudah di-deploy sebagai New version, akses Web App mengizinkan publik, dan URL /exec masih benar."));
+    },45000);
 
     pendingRequests.set(requestId,{resolve,reject,frame,form,timeout});
     document.body.appendChild(frame);
     document.body.appendChild(form);
+    // Keep the form and target iframe alive until a response is received.
     form.submit();
-    form.remove();
   });
 }
 
@@ -268,10 +269,11 @@ window.addEventListener("message",event=>{
   const data=event.data;
   if(!data||data.type!=="HIFAL_API_RESPONSE"||!data.requestId) return;
   const pending=pendingRequests.get(data.requestId);
-  if(!pending||event.source!==pending.frame.contentWindow) return;
+  if(!pending) return;
   clearTimeout(pending.timeout);
   pendingRequests.delete(data.requestId);
   pending.frame.remove();
+  pending.form.remove();
   if(data.success) pending.resolve(data.result);
   else pending.reject(new Error(data.error||"Permintaan gagal."));
 });
@@ -341,12 +343,14 @@ async function stopLiveScanner(){
 
 async function handleAttendance(token,source){
   try{
-    if(!sessionKey){
-      pendingToken=token;pendingAction="attendance";
-      openLogin("Verifikasi Petugas","Masukkan PIN Guru Piket untuk mengesahkan pencatatan presensi.");
-      return;
-    }
-    const result=await api("recordAttendance",{token:token,teacher:teacherName,sessionKey:sessionKey});
+    // Public kiosk endpoint: no PIN is required to scan or enter attendance.
+    // The server still validates HFL token, student status, and daily duplicate.
+    const action = sessionKey ? "recordAttendance" : "recordAttendanceKiosk";
+    const payload = sessionKey
+      ? {token:token,teacher:teacherName,sessionKey:sessionKey}
+      : {token:token,teacher:teacherName};
+
+    const result=await api(action,payload);
     const isDuplicate=Boolean(result.duplicate);
     const html="<b>"+esc(result.name)+"</b> · "+esc(result.kelas)+
       "<br>"+esc(result.time)+" · "+esc(result.status||"Tercatat")+
@@ -358,8 +362,8 @@ async function handleAttendance(token,source){
     }
   }catch(err){
     if(String(err.message).toLowerCase().includes("sesi")){
-      sessionKey="";pendingToken=token;pendingAction="attendance";
-      openLogin("Sesi Guru Berakhir","Masukkan kembali PIN Guru Piket.");
+      sessionKey="";
+      showResult("Sesi Portal Guru berakhir. Presensi tetap dapat dilakukan tanpa PIN; silakan lanjut scan.",true);
     }else{
       showResult(err.message,true);
     }
@@ -400,8 +404,7 @@ async function submitPin(){
     document.getElementById("sessionLabel").textContent="Petugas terverifikasi";
     document.getElementById("loginModal").classList.add("hidden");
     const action=pendingAction,token=pendingToken;pendingAction="";pendingToken="";
-    if(action==="attendance"&&token) await handleAttendance(token,"camera");
-    else if(action==="portal") await enterPortal();
+    if(action==="portal") await enterPortal();
   }catch(err){
     document.getElementById("pinError").innerHTML='<div class="result bad">'+esc(err.message)+'</div>';
   }finally{btn.disabled=false;btn.textContent="Lanjutkan";}
@@ -492,10 +495,23 @@ async function saveSettings(){
   }catch(err){alert(err.message);}
 }
 
+async function checkBackendConnection(){
+  try{
+    const result=await api("ping",{});
+    document.getElementById("sessionLabel").textContent="Server terhubung";
+    return result;
+  }catch(err){
+    document.getElementById("sessionLabel").textContent="Server belum terhubung";
+    showResult("Koneksi ke Google Apps Script belum berhasil: "+err.message,true);
+    return null;
+  }
+}
+
 window.addEventListener("beforeunload",()=>{
   // Menutup stream kamera ketika halaman benar-benar ditinggalkan.
   if(scanner&&cameraRunning){try{scanner.stop();}catch(e){}}
 });
+window.addEventListener("load",checkBackendConnection);
 </script>
 </body>
 </html>
