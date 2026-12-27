@@ -6,85 +6,150 @@
 <title>HIFAL QR Scanner</title>
 <script src="https://unpkg.com/html5-qrcode"></script>
 <style>
-:root{--green:#087443;--dark:#15372b}
+:root{--green:#087443;--dark:#15372b;--bg:#f3f7f4}
 *{box-sizing:border-box}
-body{font-family:Arial,sans-serif;background:#f3f7f4;color:#17372a;margin:0;padding:16px}
+body{font-family:Arial,sans-serif;background:var(--bg);color:#17372a;margin:0;padding:16px}
 main{max-width:560px;margin:22px auto;background:white;padding:20px;border-radius:18px;box-shadow:0 8px 30px #163c2915}
 h2{margin:0 0 7px}.muted{color:#65766d;font-size:14px;line-height:1.5}
 #reader{width:100%;margin:18px auto}
-button{border:0;border-radius:10px;padding:13px 18px;background:var(--green);color:white;font-weight:bold;width:100%;font-size:15px;cursor:pointer}
-#status{padding:12px;border-radius:10px;background:#e8f2ed;margin-top:12px;font-size:14px;line-height:1.5}
+button{border:0;border-radius:10px;padding:13px 18px;background:var(--green);color:white;font-weight:bold;font-size:15px;cursor:pointer}
+button:disabled{opacity:.55;cursor:not-allowed}
+.actions{display:flex;gap:9px}.actions button{flex:1}
+#stop{background:#edf3ef;color:#345548}
+#status{padding:13px;border-radius:11px;background:#e8f2ed;margin-top:13px;font-size:14px;line-height:1.55}
+.indicator{display:inline-flex;align-items:center;gap:7px;font-size:12px;color:#087443;font-weight:700}
+.dot{width:9px;height:9px;border-radius:50%;background:#16a34a;display:inline-block}
 </style>
 </head>
 <body>
 <main>
   <h2>HIFAL QR ATTENDANCE</h2>
-  <p class="muted">Arahkan kamera belakang ke QR Code kartu murid. Token yang dibaca harus menggunakan format HFL-(NIS), misalnya HFL-260001.</p>
+  <p class="muted">Buka kamera satu kali. Setelah QR murid terbaca dan dicatat, kamera akan tetap aktif untuk memindai murid berikutnya. Tidak perlu membuka scanner ulang.</p>
+  <div class="indicator"><span class="dot" id="dot"></span><span id="cameraState">Kamera belum diaktifkan</span></div>
   <div id="reader"></div>
-  <button id="start">Mulai Kamera</button>
-  <div id="status">Menunggu kamera diaktifkan.</div>
+  <div class="actions">
+    <button id="start">Mulai Kamera</button>
+    <button id="stop" disabled>Matikan Kamera</button>
+  </div>
+  <div id="status">Klik Mulai Kamera dan izinkan akses kamera belakang.</div>
 </main>
 <script>
-let scanner = null;
-let busy = false;
-const statusBox = document.getElementById('status');
+let scanner=null;
+let cameraRunning=false;
+let busy=false;
+let lastToken='';
+let noQrFrames=0;
+let pendingToken='';
 
-function setStatus(text) {
-  statusBox.textContent = text;
+const statusBox=document.getElementById('status');
+const startButton=document.getElementById('start');
+const stopButton=document.getElementById('stop');
+const stateLabel=document.getElementById('cameraState');
+const dot=document.getElementById('dot');
+
+function setStatus(message){statusBox.textContent=message;}
+function setCameraState(running){
+  cameraRunning=running;
+  stateLabel.textContent=running?'Kamera aktif — siap scan berulang':'Kamera tidak aktif';
+  dot.style.background=running?'#16a34a':'#a0aaa4';
+  startButton.disabled=running;
+  stopButton.disabled=!running;
 }
 
-async function startCamera() {
-  if (!window.Html5Qrcode) {
+function sendTokenToParent(token){
+  if(!window.opener || window.opener.closed){
+    setStatus('Tab HIFAL QR ATTENDANCE tidak ditemukan. Kembali ke aplikasi utama dan buka scanner dari tombol Buka Scanner.');
+    busy=false;
+    return;
+  }
+  pendingToken=token;
+  setStatus('QR '+token+' terbaca. Menunggu hasil pencatatan dari aplikasi utama...');
+  window.opener.postMessage({type:'HIFAL_QR_ATTENDANCE',token:token},'*');
+}
+
+async function startCamera(){
+  if(cameraRunning) return;
+  if(!window.Html5Qrcode){
     setStatus('Komponen scanner belum termuat. Periksa koneksi internet.');
     return;
   }
-
-  try {
-    scanner = new Html5Qrcode('reader');
+  try{
+    if(!scanner) scanner=new Html5Qrcode('reader');
     await scanner.start(
       {facingMode:'environment'},
-      {fps:12, qrbox:{width:250,height:250}},
-      async decodedText => {
-        if (busy) return;
-        busy = true;
-        const token = String(decodedText || '').trim().toUpperCase();
+      {fps:12,qrbox:{width:250,height:250}},
+      decodedText=>{
+        if(busy) return;
+        const token=String(decodedText||'').trim().toUpperCase();
+        if(token===lastToken) return;
 
-        if (!/^HFL-[A-Z0-9-]+$/.test(token)) {
-          setStatus('QR terbaca, tetapi format tidak sesuai. QR harus berisi HFL-(NIS).');
-          busy = false;
+        if(!/^HFL-[A-Z0-9-]+$/.test(token)){
+          busy=true;
+          lastToken=token;
+          setStatus('QR terbaca, tetapi format tidak sesuai. Token yang benar adalah HFL-(NIS).');
           return;
         }
 
-        setStatus('QR ' + token + ' berhasil dibaca. Mengirim ke aplikasi utama...');
-        try { await scanner.stop(); } catch (e) {}
-
-        if (window.opener && !window.opener.closed) {
-          window.opener.postMessage(
-            {type:'HIFAL_QR_ATTENDANCE', token:token},
-            '*'
-          );
-          setStatus('Token berhasil dikirim. Kembali ke tab HIFAL QR ATTENDANCE.');
-          setTimeout(() => window.close(), 1100);
-        } else {
-          setStatus('Tab aplikasi utama tidak terhubung. Tutup scanner dan buka kembali melalui tombol Buka Scanner Kamera di aplikasi HIFAL.');
-          busy = false;
+        busy=true;
+        noQrFrames=0;
+        sendTokenToParent(token);
+      },
+      decodeErrorMessage=>{
+        // Bila QR sudah tidak terlihat beberapa frame, izinkan token yang sama dipindai lagi.
+        if(!busy){
+          noQrFrames++;
+          if(noQrFrames>=6){
+            lastToken='';
+            noQrFrames=0;
+          }
         }
       }
     );
-
-    document.getElementById('start').disabled = true;
-    setStatus('Kamera aktif. Arahkan ke QR Code murid.');
-  } catch (err) {
-    setStatus(
-      'Kamera gagal dibuka: ' + (err.name || 'Error') + ' — ' +
-      (err.message || err) +
-      '. Pastikan memakai HTTPS dan izinkan akses kamera untuk situs ini.'
-    );
-    busy = false;
+    setCameraState(true);
+    setStatus('Kamera aktif. Arahkan QR Code murid pertama ke kamera.');
+  }catch(err){
+    setCameraState(false);
+    setStatus('Kamera gagal dibuka: '+(err.name||'Error')+' — '+(err.message||err)+'. Izinkan akses kamera untuk situs ini.');
   }
 }
 
-document.getElementById('start').addEventListener('click', startCamera);
+async function stopCamera(){
+  if(scanner && cameraRunning){
+    try{await scanner.stop();}catch(e){}
+  }
+  busy=false;
+  pendingToken='';
+  setCameraState(false);
+  setStatus('Kamera dimatikan. Klik Mulai Kamera untuk mengaktifkan kembali.');
+}
+
+window.addEventListener('message',event=>{
+  if(!window.opener || event.source!==window.opener) return;
+  if(!event.data || event.data.type!=='HIFAL_QR_ATTENDANCE_ACK') return;
+
+  const token=String(event.data.token||pendingToken||'');
+  pendingToken='';
+  lastToken=token;
+  noQrFrames=0;
+
+  if(event.data.cancelled){
+    setStatus('Verifikasi petugas dibatalkan. Kamera tetap aktif; arahkan kartu murid ketika siap.');
+  }else if(event.data.ok){
+    setStatus((event.data.duplicate?'Presensi sudah tercatat sebelumnya. ':'Berhasil! ')+
+      (event.data.message||'Presensi tersimpan.')+
+      ' Kamera tetap aktif. Silakan arahkan QR murid berikutnya.');
+  }else{
+    setStatus('Presensi belum berhasil: '+(event.data.message||'Periksa token atau database.')+
+      ' Kamera tetap aktif untuk percobaan berikutnya.');
+  }
+
+  // Re-arm callback. QR yang sama diabaikan sampai keluar dari area kamera,
+  // sehingga satu kartu yang masih tertahan di depan kamera tidak dikirim berkali-kali.
+  setTimeout(()=>{busy=false;},900);
+});
+
+startButton.addEventListener('click',startCamera);
+stopButton.addEventListener('click',stopCamera);
 </script>
 </body>
 </html>
