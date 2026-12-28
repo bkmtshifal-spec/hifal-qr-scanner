@@ -104,10 +104,13 @@ async function startCamera(){
   if(cameraActive)return;
   if(!window.Html5Qrcode){showText("Library scanner belum termuat. Periksa koneksi internet.",true);return;}
   try{
-    scanner=new Html5Qrcode("reader",{verbose:false});
+    scanner=new Html5Qrcode("reader",{
+      verbose:false,
+      formatsToSupport:[Html5QrcodeSupportedFormats.QR_CODE]
+    });
     await scanner.start(
       {facingMode:"environment"},
-      {fps:12,qrbox:(w,h)=>{const n=Math.floor(Math.min(w,h)*0.72);return {width:n,height:n};},aspectRatio:1},
+      {fps:15,qrbox:(w,h)=>{const n=Math.floor(Math.min(w,h)*0.80);return {width:n,height:n};},aspectRatio:1},
       async decoded=>{
         const token=normalise(decoded);
         if(locked||token===lastToken)return;
