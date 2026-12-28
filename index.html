@@ -171,9 +171,9 @@ footer{text-align:center;color:#87938c;font-size:11px;padding:22px 12px}
 
   <section id="notifySection" class="card portal-section">
     <h2>💬 Kirim Notifikasi Wali Murid</h2>
-    <div class="muted">Kirim pemberitahuan keterlambatan berdasarkan jam scan, atau pemberitahuan belum tercatat hadir setelah guru memastikan murid benar-benar tidak hadir.</div>
+    <div class="muted">Siapkan pesan keterlambatan atau belum tercatat hadir, lalu buka WhatsApp wali murid. Guru tetap perlu menekan tombol Kirim di WhatsApp.</div>
 
-    <div id="waapiConfigStatus" class="notice" style="margin-top:12px">Memeriksa konfigurasi WaAPI...</div>
+    <div id="whatsappModeInfo" class="notice" style="margin-top:12px"><b>WhatsApp tanpa API aktif.</b> Tidak ada biaya langganan API. Pesan disiapkan otomatis, tetapi pengiriman dilakukan manual oleh guru melalui WhatsApp.</div>
 
     <div class="row" style="margin-top:14px">
       <div>
@@ -205,9 +205,13 @@ footer{text-align:center;color:#87938c;font-size:11px;padding:22px 12px}
       </label>
     </div>
 
-    <button class="primary block" id="sendNotificationBtn" onclick="sendSelectedNotification()" disabled>
-      💬 Kirim WhatsApp ke Wali Murid
+    <button class="primary block" id="sendNotificationBtn" onclick="openSelectedWhatsApp()" disabled>
+      💬 Buka WhatsApp &amp; Siapkan Pesan
     </button>
+    <div id="confirmSentWrap" class="notice hidden" style="margin-top:10px">
+      Setelah pesan terbuka di WhatsApp, periksa penerima dan isi pesannya, lalu tekan tombol <b>Kirim</b> di WhatsApp. Kembali ke halaman HIFAL dan tandai konfirmasi di bawah ini.
+      <button class="secondary block" id="confirmSentBtn" onclick="confirmManualWhatsAppSent()" disabled>✓ Saya sudah menekan Kirim di WhatsApp</button>
+    </div>
     <div id="notifyResult"></div>
   </section>
 
@@ -215,8 +219,9 @@ footer{text-align:center;color:#87938c;font-size:11px;padding:22px 12px}
     <h2>Pengaturan Presensi</h2>
     <label for="startTime">Jam masuk</label><input type="time" id="startTime">
     <label for="lateTime">Batas terlambat</label><input type="time" id="lateTime">
-    <div class="notice">Untuk keamanan, PIN Guru dan kredensial WaAPI disimpan di Script Properties Apps Script. Jangan menaruh API Token pada file GitHub atau URL publik.</div>
-    <button class="primary block" onclick="savePortalSettings()">Simpan Pengaturan</button>
+    <div class="notice">Jam masuk adalah acuan waktu mulai kehadiran. Murid yang scan setelah batas terlambat akan tercatat Terlambat. Tidak diperlukan API Token atau langganan WAAPI.</div>
+    <button class="primary block" id="saveSettingsBtn" onclick="savePortalSettings()">Simpan Pengaturan</button>
+    <div id="settingsSaveResult" aria-live="polite"></div>
   </section>
 </main>
 
@@ -394,19 +399,17 @@ function renderCards(){
 }
 let notificationRoster = [];
 let notificationDate = "";
-let waapiConfigured = false;
+let currentNotificationMessage = "";
+let currentNotificationEligible = false;
+let manualNotificationPending = null;
 
 async function loadNotificationRoster(){
-  const statusBox=document.getElementById("waapiConfigStatus");
+  const statusBox=document.getElementById("whatsappModeInfo");
   try{
     const data=await api("getNotificationRoster",{sessionKey:portalSession});
     notificationRoster=data.students||[];
     notificationDate=data.date||"";
-    const wa=data.waapi||{};
-    waapiConfigured=Boolean(wa.configured);
-    statusBox.innerHTML=waapiConfigured
-      ? "<b>WaAPI siap digunakan.</b> Instance: "+esc(wa.instanceId)+". Kredensial tersimpan aman di Script Properties."
-      : "<b>WaAPI belum dikonfigurasi.</b> Admin perlu mengisi WAAPI_INSTANCE_ID dan WAAPI_API_TOKEN di Project Settings → Script Properties Apps Script.";
+    statusBox.innerHTML="<b>WhatsApp tanpa API aktif.</b> Pesan akan dibuka melalui WhatsApp wali murid. Guru tetap harus menekan tombol Kirim di WhatsApp; aplikasi tidak dapat memastikan pengiriman secara otomatis.";
 
     const select=document.getElementById("notifyStudent");
     const current=select.value;
@@ -419,12 +422,18 @@ async function loadNotificationRoster(){
     updateNotificationPreview();
   }catch(err){
     statusBox.innerHTML="<b>Gagal memuat data notifikasi:</b> "+esc(err.message);
-    waapiConfigured=false;
     document.getElementById("sendNotificationBtn").disabled=true;
   }
 }
 
+function resetManualNotificationState(){
+  manualNotificationPending=null;
+  document.getElementById("confirmSentWrap").classList.add("hidden");
+  document.getElementById("confirmSentBtn").disabled=true;
+}
+
 function updateNotificationPreview(){
+  resetManualNotificationState();
   const nis=document.getElementById("notifyStudent").value;
   const type=document.getElementById("notifyType").value;
   const student=notificationRoster.find(s=>String(s.nis)===String(nis));
@@ -433,6 +442,10 @@ function updateNotificationPreview(){
   const confirmWrap=document.getElementById("absentConfirmWrap");
   const confirmBox=document.getElementById("confirmAbsent");
   const sendBtn=document.getElementById("sendNotificationBtn");
+  const resultBox=document.getElementById("notifyResult");
+  currentNotificationMessage="";
+  currentNotificationEligible=false;
+  if(resultBox) resultBox.innerHTML="";
 
   confirmWrap.classList.toggle("hidden",type!=="TIDAK_HADIR");
   if(type!=="TIDAK_HADIR") confirmBox.checked=false;
@@ -456,16 +469,16 @@ function updateNotificationPreview(){
       eligible=student.canSendLate;
     }else{
       detail+="\nStatus presensi: "+(student.attendanceStatus||"Belum ada catatan");
-      message="Notifikasi terlambat hanya dapat dikirim jika ABSENSI mencatat status Terlambat untuk murid ini hari ini.";
+      message="Notifikasi terlambat hanya dapat disiapkan jika ABSENSI mencatat status Terlambat untuk murid ini hari ini.";
     }
     if(student.lateSent){
       eligible=false;
-      message="Notifikasi keterlambatan sudah berhasil dikirim kepada wali murid hari ini.";
+      message="Notifikasi keterlambatan sudah ditandai terkirim oleh guru hari ini.";
     }
   }else{
     if(student.attendanceStatus==="HADIR"||student.attendanceStatus==="TERLAMBAT"){
       detail+="\nStatus presensi: "+student.attendanceStatus;
-      message="Murid sudah tercatat "+student.attendanceStatus+". Notifikasi Tidak Hadir tidak dapat dikirim.";
+      message="Murid sudah tercatat "+student.attendanceStatus+". Notifikasi Tidak Hadir tidak dapat disiapkan.";
     }else if(student.bkStatus==="IZIN"||student.bkStatus==="SAKIT"){
       detail+="\nCatatan Guru BK: "+student.bkStatus;
       message="Murid memiliki catatan "+student.bkStatus+" hari ini. Notifikasi Tidak Hadir dibatalkan.";
@@ -476,14 +489,16 @@ function updateNotificationPreview(){
     }
     if(student.absentSent){
       eligible=false;
-      message="Notifikasi belum hadir sudah berhasil dikirim kepada wali murid hari ini.";
+      message="Notifikasi belum hadir sudah ditandai terkirim oleh guru hari ini.";
     }
   }
 
   info.textContent=detail;
   preview.textContent=message;
-  sendBtn.disabled=!(eligible && student.hasWa && waapiConfigured);
-  sendBtn.textContent=type==="TERLAMBAT"?"Kirim Notifikasi Terlambat":"Kirim Notifikasi Tidak Hadir";
+  currentNotificationMessage=message;
+  currentNotificationEligible=Boolean(eligible && student.hasWa && student.waNumber);
+  sendBtn.disabled=!currentNotificationEligible;
+  sendBtn.textContent=type==="TERLAMBAT"?"💬 Buka WhatsApp — Terlambat":"💬 Buka WhatsApp — Tidak Hadir";
 }
 
 function formatNotificationDate(iso){
@@ -495,36 +510,63 @@ function formatNotificationDate(iso){
   });
 }
 
-async function sendSelectedNotification(){
+function openSelectedWhatsApp(){
   const nis=document.getElementById("notifyStudent").value;
   const type=document.getElementById("notifyType").value;
   const student=notificationRoster.find(s=>String(s.nis)===String(nis));
   if(!student){alert("Pilih murid terlebih dahulu.");return;}
+  if(!currentNotificationEligible){alert("Notifikasi belum memenuhi syarat atau nomor WhatsApp belum tersedia.");return;}
+  const phone=String(student.waNumber||"").replace(/\D/g,"").replace(/^0/,"62");
+  if(phone.length<9){alert("Nomor WhatsApp orang tua tidak valid.");return;}
   const label=type==="TERLAMBAT"?"notifikasi keterlambatan":"notifikasi belum tercatat hadir";
-  if(!confirm("Kirim "+label+" kepada wali murid "+student.nama+" ("+student.kelas+")?"))return;
+  if(!confirm("Buka WhatsApp untuk "+label+" kepada wali murid "+student.nama+" ("+student.kelas+")?\n\nPeriksa penerima dan isi pesan, lalu tekan Kirim di WhatsApp."))return;
 
-  const button=document.getElementById("sendNotificationBtn");
+  const url="https://wa.me/"+phone+"?text="+encodeURIComponent(currentNotificationMessage);
+  const opened=window.open(url,"_blank");
+  manualNotificationPending={nis:nis,type:type,confirmedAbsent:type==="TIDAK_HADIR"?document.getElementById("confirmAbsent").checked:false};
+  document.getElementById("sendNotificationBtn").disabled=true;
+  document.getElementById("confirmSentWrap").classList.remove("hidden");
+  document.getElementById("confirmSentBtn").disabled=false;
   const resultBox=document.getElementById("notifyResult");
-  button.disabled=true;button.textContent="Mengirim WhatsApp...";
-  resultBox.innerHTML="";
+  resultBox.innerHTML="<div class='result duplicate'><b>WhatsApp disiapkan.</b><br>Pastikan percakapan yang terbuka adalah nomor wali murid yang benar, lalu tekan tombol <b>Kirim</b> di WhatsApp. Setelah itu kembali ke HIFAL dan tekan tombol konfirmasi di bawah.<br>Jika WhatsApp tidak terbuka otomatis, <a href='"+esc(url)+"' target='_blank' rel='noopener noreferrer'>klik di sini untuk membuka WhatsApp</a>.</div>";
+
+  api("logManualNotificationEvent",{
+    nis:nis,type:type,event:"LINK_DIBUKA",
+    confirmedAbsent:manualNotificationPending.confirmedAbsent,
+    sessionKey:portalSession
+  }).catch(err=>{
+    resultBox.innerHTML+="<div class='result bad'>WhatsApp sudah disiapkan, tetapi catatan pembukaan link tidak tersimpan: "+esc(err.message)+". Bapak tetap dapat mengirim pesan dan mencoba konfirmasi setelahnya.</div>";
+  });
+}
+
+async function confirmManualWhatsAppSent(){
+  if(!manualNotificationPending){alert("Belum ada pesan WhatsApp yang disiapkan.");return;}
+  const pending=manualNotificationPending;
+  if(!confirm("Apakah Bapak/Ibu sudah menekan tombol Kirim di WhatsApp dan pesan sudah dikirim?\n\nSistem hanya mencatat konfirmasi guru, bukan menerima tanda terkirim langsung dari WhatsApp."))return;
+
+  const button=document.getElementById("confirmSentBtn");
+  const resultBox=document.getElementById("notifyResult");
+  button.disabled=true;button.textContent="Menyimpan konfirmasi...";
   try{
-    const result=await api("sendAttendanceNotification",{
-      nis:nis,
-      type:type,
-      confirmedAbsent:type==="TIDAK_HADIR" ? document.getElementById("confirmAbsent").checked : false,
+    const result=await api("logManualNotificationEvent",{
+      nis:pending.nis,
+      type:pending.type,
+      event:"DIKONFIRMASI_GURU",
+      confirmedAbsent:pending.confirmedAbsent,
       sessionKey:portalSession
     });
-    resultBox.innerHTML="<div class='result'><b>WhatsApp berhasil dikirim.</b><br>"+
-      esc(result.nama)+" · "+esc(result.kelas)+"<br>"+esc(result.noWaMasked||"Nomor wali")+
-      "<br>"+esc(result.message)+"</div>";
+    manualNotificationPending=null;
+    document.getElementById("confirmSentWrap").classList.add("hidden");
     await loadNotificationRoster();
-    document.getElementById("notifyStudent").value=nis;
+    document.getElementById("notifyStudent").value=pending.nis;
     updateNotificationPreview();
+    resultBox.innerHTML="<div class='result'><b>Konfirmasi guru tersimpan.</b><br>"+
+      esc(result.nama)+" · "+esc(result.kelas)+"<br>"+esc(result.noWaMasked||"Nomor wali")+
+      "<br>Dicatat di LOG_NOTIFIKASI sebagai konfirmasi manual. Sistem tidak memverifikasi status pengiriman WhatsApp secara otomatis.</div>";
   }catch(err){
-    resultBox.innerHTML="<div class='result bad'><b>Pengiriman gagal.</b><br>"+esc(err.message)+"</div>";
+    resultBox.innerHTML="<div class='result bad'><b>Konfirmasi gagal disimpan.</b><br>"+esc(err.message)+"</div>";
   }finally{
-    button.textContent=type==="TERLAMBAT"?"Kirim Notifikasi Terlambat":"Kirim Notifikasi Tidak Hadir";
-    updateNotificationPreview();
+    button.disabled=false;button.textContent="✓ Saya sudah menekan Kirim di WhatsApp";
   }
 }
 
@@ -534,10 +576,30 @@ async function loadPortalSettings(){
   document.getElementById("lateTime").value=s.batasTerlambat||"07:15";
 }
 async function savePortalSettings(){
-  const data={JAM_MASUK:document.getElementById("startTime").value,
-    BATAS_TERLAMBAT:document.getElementById("lateTime").value};
-  try{await api("savePortalSettings",{data:data,sessionKey:portalSession});alert("Pengaturan berhasil disimpan.");}
-  catch(err){alert(err.message);}
+  const startInput=document.getElementById("startTime");
+  const lateInput=document.getElementById("lateTime");
+  const resultBox=document.getElementById("settingsSaveResult");
+  const button=document.getElementById("saveSettingsBtn");
+  const data={JAM_MASUK:startInput.value,BATAS_TERLAMBAT:lateInput.value};
+  if(!data.JAM_MASUK||!data.BATAS_TERLAMBAT){
+    resultBox.innerHTML="<div class='result bad'>Jam masuk dan batas terlambat wajib diisi.</div>";
+    return;
+  }
+  if(data.BATAS_TERLAMBAT<data.JAM_MASUK){
+    resultBox.innerHTML="<div class='result bad'>Batas terlambat tidak boleh lebih awal daripada jam masuk.</div>";
+    return;
+  }
+  button.disabled=true;button.textContent="Menyimpan...";
+  resultBox.innerHTML="";
+  try{
+    const saved=await api("savePortalSettings",{data:data,sessionKey:portalSession});
+    await loadPortalSettings();
+    resultBox.innerHTML="<div class='result'><b>Pengaturan berhasil disimpan.</b><br>Jam masuk: "+esc(saved.jamMasuk||data.JAM_MASUK)+"<br>Batas terlambat: "+esc(saved.batasTerlambat||data.BATAS_TERLAMBAT)+"<br>Nilai sudah dibaca ulang dari spreadsheet.</div>";
+  }catch(err){
+    resultBox.innerHTML="<div class='result bad'><b>Pengaturan gagal disimpan.</b><br>"+esc(err.message)+"</div>";
+  }finally{
+    button.disabled=false;button.textContent="Simpan Pengaturan";
+  }
 }
 function esc(v){return String(v==null?"":v).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));}
 </script>
