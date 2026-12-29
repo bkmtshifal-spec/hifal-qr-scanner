@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="theme-color" content="#15372b">
 <title>HIFAL QR Attendance Scanner</title>
-<script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
 <style>
 :root{--green:#087443;--dark:#15372b;--bg:#f3f7f4;--line:#e1e9e4;--muted:#718078}
 *{box-sizing:border-box}
@@ -52,7 +52,7 @@ footer{text-align:center;font-size:11px;color:#87938c;padding:18px}
 <main>
   <section class="card">
     <h2>Scanner Kamera</h2>
-    <p class="muted">Tekan Mulai Kamera satu kali. Setelah QR terbaca, sistem menyimpan presensi dan kamera tetap aktif untuk murid berikutnya.</p>
+    <p class="muted">Pastikan server terhubung, lalu tekan Mulai Kamera. Setelah QR terbaca, presensi disimpan; kamera tetap aktif untuk murid berikutnya.</p>
     <div class="statusline"><span class="dot" id="dot"></span><span id="cameraStatus">Kamera belum aktif</span></div>
     <div id="reader"><div class="placeholder"><div class="icon">▣</div><b>Live QR Scanner</b><span class="muted">Kamera akan tampil di area ini.</span></div></div>
     <div class="actions">
@@ -77,7 +77,7 @@ function api(action,payload={}){
     if(!API_URL||API_URL.indexOf("script.google.com")===-1){reject(new Error("URL Apps Script belum dipasang di scanner.html."));return;}
     const callback="hifal_sc_"+Date.now()+"_"+Math.random().toString(36).slice(2);
     const script=document.createElement("script");
-    const timer=setTimeout(()=>{clean();reject(new Error("Server tidak merespons. Periksa deployment Apps Script."));},30000);
+    const timer=setTimeout(()=>{clean();reject(new Error("Server tidak merespons. Periksa URL Web App, akses publik deployment, dan koneksi internet."));},30000);
     function clean(){clearTimeout(timer);try{delete window[callback]}catch(e){}script.remove();}
     window[callback]=packet=>{clean();if(packet&&packet.success)resolve(packet.result);else reject(new Error(packet&&packet.error||"Permintaan server gagal."));};
     script.onerror=()=>{clean();reject(new Error("Browser gagal terhubung ke Apps Script."));};
@@ -85,6 +85,11 @@ function api(action,payload={}){
     script.src=API_URL+"?"+q.toString();document.head.appendChild(script);
   });
 }
+function testServer(){
+  api('ping',{}).then(()=>{document.getElementById('cameraStatus').textContent='Server terhubung · kamera siap dibuka';})
+    .catch(err=>{document.getElementById('cameraStatus').textContent='Server belum terhubung';showText('Koneksi Apps Script gagal: '+err.message,true);});
+}
+testServer();
 function normalise(v){let t=String(v||"").trim().toUpperCase();if(t&&!t.startsWith("HFL-"))t="HFL-"+t;return t;}
 function esc(v){return String(v==null?"":v).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));}
 function showText(message,bad=false){document.getElementById("result").innerHTML="<div class='result "+(bad?"bad":"") +"'>"+esc(message)+"</div>";}
