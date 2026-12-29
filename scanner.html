@@ -66,10 +66,10 @@ footer{text-align:center;font-size:11px;color:#87938c;padding:18px}
     <div id="result"></div>
   </section>
 </main>
-<footer>HIFAL QR ATTENDANCE · Notifikasi orang tua melalui WhatsApp wa.me</footer>
+<footer>HIFAL QR ATTENDANCE · Notifikasi otomatis melalui Sidobe WhatsApp API</footer>
 <script>
-// URL deployment Web App HIFAL QR ATTENDANCE - Master Absen.
-const API_URL="https://script.google.com/macros/s/AKfycbxNPspM8gpMx5CyX399mgBMIrFQBH2eulh5xQ7Y4riWCELRCzsh-pOLYKx98UwmdsGcfw/exec";
+// Ganti nilai ini dengan URL deployment Web App Apps Script PILOT yang baru.
+const API_URL="GANTI_DENGAN_URL_WEB_APP_APPS_SCRIPT";
 let scanner=null,cameraActive=false,locked=false,lastToken="",emptyFrames=0;
 
 function api(action,payload={}){
@@ -90,7 +90,15 @@ function esc(v){return String(v==null?"":v).replace(/[&<>"']/g,c=>({"&":"&amp;",
 function showText(message,bad=false){document.getElementById("result").innerHTML="<div class='result "+(bad?"bad":"") +"'>"+esc(message)+"</div>";}
 function showAttendance(r){
   const duplicate=Boolean(r.duplicate);
-  const wa=r.whatsappUrl||"";
+  const notifStatus=String(r.notificationStatus||'').toUpperCase();
+  const notifMessage=String(r.notificationMessage||r.notification||'');
+  let notifClass='parent-note';
+  if(['SUCCESS','PENDING'].includes(notifStatus)) notifClass+='';
+  else if(notifStatus && notifStatus!=='DINONAKTIFKAN') notifClass+='';
+  const notifHtml=duplicate
+    ? "<div class='parent-note'>Presensi sudah tercatat sebelumnya. Tidak ada notifikasi WhatsApp duplikat yang dikirim.</div>"
+    : "<div class='parent-note'><b>WhatsApp orang tua:</b> "+esc(notifMessage||'Status notifikasi tidak tersedia.')+
+      (notifStatus?"<br>Status Sidobe: "+esc(notifStatus):"")+"</div>";
   const html="<div class='result "+(duplicate?"duplicate":"")+"'>"+
     "<div class='result-title'>"+(duplicate?"ℹ Presensi Sudah Tercatat":"✓ Presensi Berhasil")+"</div>"+
     "<div class='student'>"+esc(r.name)+"</div>"+
@@ -100,9 +108,8 @@ function showAttendance(r){
       "<div class='fact'><span>Jam presensi</span><b>"+esc(r.time)+" WIB</b></div>"+
       "<div class='fact'><span>Status</span><b>"+esc(r.status||"Hadir")+"</b></div>"+
     "</div>"+
-    (wa?"<a class='wa-button' href='"+esc(wa)+"' target='_blank' rel='noopener'>Kirim via WhatsApp</a>":"<div class='parent-note'>Nomor WhatsApp orang tua belum diisi atau format nomor tidak valid.</div>")+ 
-    "<div class='parent-note'>Pesan WhatsApp sudah disiapkan. Periksa pesan lalu tekan tombol Kirim di WhatsApp. Pesan tidak terkirim otomatis.</div>"+
-    (duplicate?"<div style='margin-top:7px'>Tidak dibuat baris presensi baru karena murid sudah tercatat hari ini.</div>":"")+ 
+    notifHtml+
+    (duplicate?"<div style='margin-top:7px'>Tidak dibuat baris presensi baru karena murid sudah tercatat hari ini.</div>":"")+
     "</div>";
   document.getElementById("result").innerHTML=html;
 }
