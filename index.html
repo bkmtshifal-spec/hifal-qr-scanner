@@ -252,71 +252,11 @@ function tickClock(){
 }
 tickClock();setInterval(tickClock,1000);
 
-/**
- * POST bridge for authentication.
- * This avoids sending login data in the URL and uses the doPost bridge
- * already implemented in Code.gs. Response is returned by postMessage.
- */
-function apiPost(action,payload={}){
-  return new Promise((resolve,reject)=>{
-    const requestId="hifal_post_"+Date.now()+"_"+Math.random().toString(36).slice(2);
-    const frame=document.createElement("iframe");
-    frame.name=requestId;
-    frame.style.display="none";
-    frame.setAttribute("aria-hidden","true");
-    const form=document.createElement("form");
-    form.method="POST";
-    form.action=API_URL;
-    form.target=requestId;
-    form.style.display="none";
-    const fields={
-      requestId:requestId,
-      action:String(action||""),
-      payload:JSON.stringify(payload||{})
-    };
-    Object.keys(fields).forEach(name=>{
-      const input=document.createElement("input");
-      input.type="hidden";
-      input.name=name;
-      input.value=fields[name];
-      form.appendChild(input);
-    });
-    let settled=false;
-    const timer=setTimeout(()=>finish(new Error("Apps Script tidak mengembalikan respons untuk autentikasi. Periksa apakah Code.gs terbaru sudah di-deploy.")),25000);
-    function cleanup(){
-      clearTimeout(timer);
-      window.removeEventListener("message",onMessage);
-      try{form.remove();}catch(e){}
-      try{frame.remove();}catch(e){}
-    }
-    function finish(error,value){
-      if(settled)return;
-      settled=true;
-      cleanup();
-      if(error)reject(error);else resolve(value);
-    }
-    function onMessage(event){
-      // A unique request id and the exact iframe source prevent unrelated
-      // windows from completing this login request.
-      if(event.source!==frame.contentWindow)return;
-      const packet=event.data;
-      if(!packet||packet.type!=="HIFAL_API_RESPONSE"||packet.requestId!==requestId)return;
-      if(packet.success)finish(null,packet.result);
-      else finish(new Error(packet.error||"Autentikasi ditolak oleh Apps Script."));
-    }
-    window.addEventListener("message",onMessage);
-    document.body.appendChild(frame);
-    document.body.appendChild(form);
-    try{form.submit();}
-    catch(error){finish(new Error("Gagal mengirim permintaan login: "+error.message));}
-  });
-}
-
 function api(action,payload={}){
   return new Promise((resolve,reject)=>{
     const cb="hifal_"+Date.now()+"_"+Math.random().toString(36).slice(2);
     const script=document.createElement("script");
-    const timeout=setTimeout(()=>{clean();reject(new Error("Server tidak merespons untuk "+action+". Periksa deployment Apps Script."));},30000);
+    const timeout=setTimeout(()=>{clean();reject(new Error("Server tidak merespons untuk "+action+". Periksa URL Web App dan deployment Apps Script."));},30000);
     function clean(){clearTimeout(timeout);try{delete window[cb];}catch(e){}script.remove();}
     window[cb]=data=>{clean();if(data&&data.success)resolve(data.result);else reject(new Error(data&&data.error||"Permintaan gagal."));};
     script.onerror=()=>{clean();reject(new Error("Browser tidak dapat menghubungi Google Apps Script."));};
@@ -325,16 +265,21 @@ function api(action,payload={}){
   });
 }
 async function sha256Hex(value){
-  if(!crypto||!crypto.subtle)throw new Error("Browser tidak mendukung enkripsi login. Gunakan Chrome terbaru.");
-  const digest=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(String(value)));
+  if(!window.crypto||!window.crypto.subtle)throw new Error("Browser tidak mendukung enkripsi login. Gunakan Chrome terbaru.");
+  const digest=await window.crypto.subtle.digest("SHA-256",new TextEncoder().encode(String(value)));
   return Array.from(new Uint8Array(digest)).map(b=>b.toString(16).padStart(2,"0")).join("");
 }
 async function loginPortal(pin){
-  // Use the existing Apps Script doPost bridge for login.
-  // PIN is sent in the HTTPS POST body, never in the URL or browser history.
-  const result=await apiPost("login",{pin:String(pin||"")});
+  // Login melalui challenge satu kali: PIN tidak pernah dikirim di URL.
+  // Browser mengirim SHA-256(nonce + '|' + PIN), server memvalidasi proof.
+  const challenge=await api('loginChallenge',{});
+  if(!challenge||!challenge.challengeId||!challenge.nonce){
+    throw new Error('Server tidak memberikan challenge login yang valid.');
+  }
+  const proof=await sha256Hex(challenge.nonce+'|'+String(pin||''));
+  const result=await api('loginProof',{challengeId:challenge.challengeId,proof:proof});
   if(!result||result.ok!==true||!result.sessionKey){
-    throw new Error("Server tidak mengembalikan sesi login yang valid.");
+    throw new Error('Server tidak mengembalikan sesi login yang valid.');
   }
   return result;
 }
@@ -384,6 +329,7 @@ async function submitPortalLogin(){
   try{
     const result=await loginPortal(document.getElementById("pinInput").value);
     portalSession=result.sessionKey;
+    document.getElementById("pinInput").value="";
     document.getElementById("loginModal").classList.add("hidden");
     await enterPortal();
   }catch(err){
